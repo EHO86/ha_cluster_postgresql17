@@ -1,0 +1,964 @@
+Highly Available PostgreSQL 17 Cluster using Patroni and ETCD and HAProxy and PgBouncer and keeplived on Ubuntu 24.04 LTS
+Тестовый стенд  развернут и настроен в системе виртуализации VMware. 
+Для настройки отказоустойчивого кластера PostgreSQL будет использовано 8 виртуальных машин.
+
+
+Архитектура системы:
+
+ОС: Ubuntu 24.04
+Компоненты: etcd v3.5, Patroni, PostgreSQL v17, HAProxy, keeplived, PgBouncer
+
+3 ноды - postgresql + patroni + PgBouncer (1 master, 2 replicas)
+3 ноды - etcd  (1 master, 2 replicas.)
+2 ноды - xaproxy + keeplived (master, slave)
+
+
+PostgreSQL — Объектно-реляционная СУБД. Будет использовться как основная система базы данных для построения кластера и хранения даннных,  .
+Patroni —  Менеджер кластеров, используемый для настройки и автоматизации развертывания и обслуживания кластеров PostgreSQL HA (высокой доступности), управляет экземплярами PostgreSQL и облегчает операции кластера.
+PgBouncer - Утилита управляющая пулом соединений PostgreSQL. Она позволяет оптимизировать обработку соединений, так как PostgreSQL создаёт на каждое подключение отдельный процесс, что может быть неэффективно при большом количестве подключений.
+ETCD — Распределённое хранилище кофнфигураций,  типа «ключ-значение», обеспечивающее надёжное хранение данных, к которым требуется доступ из распределённой системы или кластера машин. Мы будем использовать etcd для хранения состояния кластера PostgreSQL.
+HAProxy - Балансировщик нагрузки и обратный прокси-сервер для приложений на основе TCP и HTTP, распределяющий запросы по нескольким серверам. В нашем случае будет распределять операции  на чтение и запись по нодам postgresql master, replicas.   
+Keepalived - Инструмент для обеспечения высокой доступности и отказоустойчивости сетевых сервисов.Будет выполнять переключение на резервный сервер при сбое основного и предоставлять единую точку входа для подключения клиента к БД, через виртуальный iP адрес (VIP) 
+по протоколу VRRP.
+ 
+VM: etcdnode1        IP: 192.168.3.129   	Role: etcd
+VM: etcdnode2        IP: 192.168.3.135  	Role: etcd
+VM: etcdnode3        IP: 192.168.3.134  	Role: etcd
+VM: node1	           IP: 192.168.3.130	  Role: Postgresql, Patroni, PgBouncer 
+VM: node2	           IP: 192.168.3.131    Role: Postgresql, Patroni, PgBouncer  
+VM: node2	           IP: 192.168.3.133	  Role: Postgresql, Patroni, PgBouncer
+VM: haproxynode1     IP: 192.168.3.132	  Role: HA Proxy , keeplived  
+VM: haproxynode2     IP: 192.168.3.136	  Role: HA Proxy , keeplived
+VRRP-VIP             IP:192.168.3.140     Role: single entry point.
+
+
+5432 TCP Стандартный порт PostgreSQL.
+6432 TCP Стандартный порт PgBouncer.
+8008 TCP Порт API Patroni Rest, необходимый HAProxy для проверки состояния узлов
+2379 TCP порт клиента etcd, необходимый любому клиенту, включая Patroni, для связи с etcd
+2380 TCP портов URL-адресов etcd, необходимых для связи участников etcd
+5000 TCP Порт прослушивания HAProxy на внешнем интерфейсе, устанавливающий соединение с серверами баз данных на внутреннем сервере через порт pgbouncer 6432
+5001 TCP Порт прослушивания HAProxy на внешнем интерфейсе, устанавливающий соединение с серверами реплик баз данных на внутреннем сервере через порт pgbouncer 6432
+7000 TCP/HTTP Порт HAProxy используется для страницы статуса, панели статистики, которая позволяет отслеживать состояние экземпляров PostgreSQL. http://IP:7000/ 
+
+
+
+PostgreSQL — Объектно-реляционная СУБД. Будет использовться как основная система базы данных для построения кластера и хранения даннных,  .
+Patroni —  Менеджер кластеров, используемый для настройки и автоматизации развертывания и обслуживания кластеров PostgreSQL HA (высокой доступности), управляет экземплярами PostgreSQL и облегчает операции кластера.
+PgBouncer - утилита управляющая пулом соединений PostgreSQL. Она позволяет оптимизировать обработку соединений, так как PostgreSQL создаёт на каждое подключение отдельный процесс, что может быть неэффективно при большом количестве подключений.
+ETCD — Распределённое хранилище кофнфигураций,  типа «ключ-значение», обеспечивающее надёжное хранение данных, к которым требуется доступ из распределённой системы или кластера машин. Мы будем использовать etcd для хранения состояния кластера PostgreSQL.
+HAProxy - Балансировщик нагрузки и обратный прокси-сервер для приложений на основе TCP и HTTP, распределяющий запросы по нескольким серверам.
+Keepalived - Инструмент для обеспечения высокой доступности и отказоустойчивости сетевых сервисов.Будет выполнять переключение на резервный сервер при сбое основного и предоставлять единую точку входа для подключения клиента к БД, через VIP по протоколу VRR.
+
+
+
+1. Установка hostname для каждого хоста:
+sudo hostnamectl set-hostname etcdnode1
+sudo hostnamectl set-hostname etcdnode2
+sudo hostnamectl set-hostname etcdnode3
+sudo hostnamectl set-hostname node1
+sudo hostnamectl set-hostname node2
+sudo hostnamectl set-hostname node3
+sudo hostnamectl set-hostname haproxynode1
+sudo hostnamectl set-hostname haproxynode2
+
+2.Обновление и настройка (необходимо выполнить на всех хостах): 
+Отредактируйте файл /etc/hosts и добаьте записи:   
+
+sudo vim /etc/hosts
+192.168.3.129 etcdnode1
+192.168.3.135 etcdnode2
+192.168.3.134 etcdnode3
+192.168.3.130 node1
+192.168.3.131 node2
+192.168.3.133 node3
+192.168.3.132 haproxynode1 
+192.168.3.136 haproxynode2
+
+
+Обновление и апгрейт пакетов.
+ 
+sudo apt update && sudo apt upgrade -y
+
+sudo apt install curl wget -y
+
+Перзагружаем хосты.
+
+sudo reboot
+
+3. Установка и настройка etcd на etcdnode1, etcdnode2, etcdnode3 (Выполните этот шаг установки на всех трёх хостах) Перед настройкой обязательно прочитать примечание ниже. 
+
+Загружаем двоичный файл с GitHub,  будем использовать версию  etcd v3.5.0. 
+sudo wget -q --show-progress "https://github.com/etcd-io/etcd/releases/download/v3.5.0/etcd-v3.5.0-linux-amd64.tar.gz"
+
+Извлекаем tar-файлы
+sudo tar zxf etcd-v3.5.0-linux-amd64.tar.gz
+
+Перемещаем файл в директорию
+sudo mv etcd-v3.5.0-linux-amd64/etcd* /usr/bin/
+
+Выдаем права на исполнение. 
+sudo chmod +x /usr/bin/etcd*
+
+(Либо можно установить etcd через sudo apt install etcd-server -y )
+
+Так же необходимо создать службу systemd на всех 3 хостах  etcd:
+
+vim  /etc/systemd/system/etcd.service
+
+[Unit]
+Description=etcd
+
+[Service]
+Type=notify
+EnvironmentFile=/etc/etcd
+ExecStart=/usr/bin/etcd
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+
+
+
+Отредактируйте конфигурационный файл etcd:
+
+Для etcdnode1:
+
+sudo vim /etc/etcd
+
+ETCD_DATA_DIR="/var/lib/etcd/"
+ETCD_NAME="etcdnode1"
+ETCD_LISTEN_CLIENT_URLS="http://192.168.3.129:2379,http://127.0.0.1:2379"
+ETCD_LISTEN_PEER_URLS="http://192.168.3.129:2380"
+ETCD_ADVERTISE_CLIENT_URLS="http://192.168.3.129:2379"
+ETCD_INITIAL_ADVERTISE_PEER_URLS="http://192.168.3.129:2380"
+ETCD_INITIAL_CLUSTER="etcdnode1=http://192.168.3.129:2380,etcdnode2=http://192.168.3.135:2380,etcdnode3=http://192.168.3.134:2380"
+ETCD_INITIAL_CLUSTER_STATE="new"    # Необходимо запустить  первый раз , первую ноду  etcd1  со значением  "new"
+ETCD_INITIAL_CLUSTER_TOKEN="etcd-cluster"
+ETCD_ELECTION_TIMEOUT="10000"
+ETCD_HEARTBEAT_INTERVAL="2000"
+ETCD_INITIAL_ELECTION_TICK_ADVANCE="false"
+
+Для etcdnode2:
+
+ETCD_DATA_DIR="/var/lib/etcd/"
+ETCD_NAME="etcdnode2"
+ETCD_LISTEN_CLIENT_URLS="http://192.168.3.135:2379,http://127.0.0.1:2379"
+ETCD_LISTEN_PEER_URLS="http://192.168.3.135:2380"
+ETCD_ADVERTISE_CLIENT_URLS="http://192.168.3.135:2379"
+ETCD_INITIAL_ADVERTISE_PEER_URLS="http://192.168.3.135:2380"
+ETCD_INITIAL_CLUSTER="etcdnode1=http://192.168.3.129:2380,etcdnode2=http://192.168.3.135:2380,etcdnode3=http://192.168.3.134:2380"
+ETCD_INITIAL_CLUSTER_STATE="existing"
+ETCD_INITIAL_CLUSTER_TOKEN="etcd-cluster"
+ETCD_ELECTION_TIMEOUT="10000"
+ETCD_HEARTBEAT_INTERVAL="2000"
+ETCD_INITIAL_ELECTION_TICK_ADVANCE="false"
+
+Для etcdnode3:
+
+ETCD_DATA_DIR="/var/lib/etcd/"
+ETCD_NAME="etcdnode3"
+ETCD_LISTEN_CLIENT_URLS="http://192.168.3.134:2379,http://127.0.0.1:2379"
+ETCD_LISTEN_PEER_URLS="http://192.168.3.134:2380"
+ETCD_ADVERTISE_CLIENT_URLS="http://192.168.3.134:2379"
+ETCD_INITIAL_ADVERTISE_PEER_URLS="http://192.168.3.134:2380"
+ETCD_INITIAL_CLUSTER="etcdnode1=http://192.168.3.129:2380,etcdnode2=http://192.168.3.135:2380,etcdnode3=http://192.168.3.134:2380"
+ETCD_INITIAL_CLUSTER_STATE="existing"
+ETCD_INITIAL_CLUSTER_TOKEN="etcd-cluster"
+ETCD_ELECTION_TIMEOUT="10000"
+ETCD_HEARTBEAT_INTERVAL="2000"
+ETCD_INITIAL_ELECTION_TICK_ADVANCE="false"
+
+Перезагрузите файлы служб  и обновите конфигурацию. Добавьте в автозагрузку службу systemd etcd.
+systemctl daemon-reload
+
+Перезапустите etcd  и добавьте в автозагрузку
+sudo systemctl restart etcd
+sudo systemctl enable etcd
+
+Проверьте статус службы etcd, выполнив эту команду.
+sudo systemctl status etcd
+
+На одном из серверов etcd выполните следующую команду для проверки состояния кластера ETCD, узлов кластера, проверка лидерства:
+etcdctl --write-out=table endpoint status --cluster
+
+Проверяем здоровье кластера. 
+etcdctl --cluster=true endpoint
+
+После останавливаем службу etcd
+sudo systemctl stop etcd 
+На всех серверах, привести  парметр ETCD_INITIAL_CLUSTER_STATE= в состояние "existing"  
+Перезапустить службу etcd.
+sudo systemctl restart etcd
+
+Проверить еще раз, состояние и статус. 
+sudo systemctl status etcd
+etcdctl --write-out=table endpoint status --cluster
+etcdctl --cluster=true endpoint health
+etcdctl endpoint health --cluster -w table
+
+# ПРИМЕЧАНИЕ!!!: 
+#Необходимо запустить  первый раз , в первую очередь,  первую ноду  etcd1  с ETCD_INITIAL_CLUSTER_STATE=new, далее через 30 секунд запускам вторую ноду, потом через 30 секунд следующую . 
+После установки и успешного запуска etcd на всех серверах, следует привести  в состояние ETCD_INITIAL_CLUSTER_STATE="existing"
+# Параметр ETCD_INITIAL_CLUSTER_STATE=new в etcd используется при первом запуске ноды в кластере. Это значение указывает на начальное состояние кластера — «новый» или «существующий»
+# Значение «new» устанавливается только на первый узел кластера, и только один раз при начальном развёртывании. Последующие узлы в начальном развёртывании имеют значение «existing».
+# Для последующих обновлений кластера (масштабирование, обновления программного обеспечения, циклы обслуживания и т. д.) всем узлам, включая первый, присваивается значение «existing»
+# Если установлено неверное значение, etcd попытается запуститься, но завершится с ошибкой.
+
+# Рассмотрим введённые параметры:
+# ETCD_DATA_DIR - указывает расположение каталога данных кластера
+# ETCD_LISTEN_PEER_URLS - задаёт схему и точку подключения для остальных узлов кластера, по шаблону scheme://IP:port. Схема может быть http, https. Альтернатива, unix:// или unixs:// для юникс сокетов. Если в качестве IP адреса указано 0.0.0.0, то указанный порт будет прослушиваться на всех интерфейсах.
+# ETCD_LISTEN_CLIENT_URLS - задаёт схему и точку подключения для клиентов кластера. В остальном совпадает с ETCD_LISTEN_PEER_URLS.
+# ETCD_NAME - человекочитаемое имя этого узла кластера. Должно быть уникально в кластере. Для первого узла может быть любым. Для последующих должно совпадать с именем, указанным при добавлении узла.
+# ETCD_HEARTBEAT_INTERVAL - время в миллисекудах, между рассылками лидером оповещений о том, что он всё ещё лидер. Рекомендуется задавать с учётом сетевой задержки между узлами кластера.
+# ETCD_ELECTION_TIMEOUT - время в миллисекундах, которое проходит между последним принятым оповещением от лидера кластера, до попытки захватить роль лидера на ведомом узле. Рекомендуется задавать его в несколько раз большим, чем ETCD_HEARTBEAT_INTERVAL. Более подробно о этих параметрах можно прочесть в документации.
+# ETCD_INITIAL_ADVERTISE_PEER_URLS - Список равноправных URL-адресов, по которым его могут найти остальные узлы кластера. Эти адреса используются для передачи данных по кластеру. По крайней мере, один из этих адресов должен быть маршрутизируемым для всех членов кластера. Могут содержать доменные имена. Используется только при первом запуске нового узла кластера.
+# ETCD_ADVERTISE_CLIENT_URLS - Список равноправных URL-адресов, по которым его могут найти остальные узлы кластера. Эти адреса используются для передачи данных по кластеру. По крайней мере, один из этих адресов должен быть маршрутизируемым для всех членов кластера. Могут содержать доменные имена.
+# ETCD_INITIAL_CLUSTER - Список узлов кластера на момент запуска. Используется только при первом запуске нового узла кластера. при запуске etcd пытается найти все узлы, перечисленные в нём.
+# Если какой-то из узлов не будет найден, запуск завершится сбоем. Однако есть исключение: если в параметре ETCD_INITIAL_CLUSTER указаны несуществующие сервера или допущены другие ошибки, 
+запуск кластера может завершиться сбоем. В таком случае новый узел нужно добавить в кластер с помощью команды "etcdctl member add etcdnode --peer-urls=http://192.168.3.135:2380"
+
+# ETCD_INITIAL_CLUSTER_TOKEN - Токен кластера. Должен совпадать на всех узлах кластера. Используется только при первом запуске нового узла кластера.
+# ETCD_INITIAL_CLUSTER_STATE - может принимать два значения "new" и "existing". Значение "new" используется при первом запуске первого узла в кластере. При значении "existing", узел при старте будет пытаться установить связь с остальными узлами
+
+
+4. Установка PostgreSQL 17, Patroni, PgBouncer, на node1, node2, node3 
+Чтобы  загрузить  PostgreSQL 17, необходимо добавить официальный репозиторий PostgreSQL APT.
+
+# В самом простом случае можно установить PostgreSQL из репозитория Ubuntu - sudo apt install postgresql.
+Чтобы установить самую последнюю версию PostgreSQL, в данном случаее 17ю необходимо добавить репозиторий. 
+
+sudo apt install -y curl ca-certificates
+
+sudo install -d /usr/share/postgresql-common/pgdg
+
+sudo curl -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc --fail https://www.postgresql.org/media/keys/ACCC4CF8.asc
+
+Далее добавить репозиторий PostgreSQL в список:
+
+sudo sh -c 'echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] 
+https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list'
+
+sudo apt update && sudo apt upgrade -y
+
+sudo apt -y install postgresql
+
+
+# Отключаем службу. Остановкой и запуском PostgreSQL будет управлять Patroni и автоматический запуск будет только мешать Patroni.
+
+sudo systemctl stop postgresql
+
+Создаем soft link
+
+sudo ln -s /usr/lib/postgresql/17/bin/* /usr/sbin/
+
+Устанавливаем необходимые дополнительные пакеты, библиотеки, (python, систему управления пакетами и тд. ). 
+
+sudo apt -y install python3 python3-pip
+
+sudo apt -y install python3-testresources
+
+sudo apt -y install --only-upgrade python3-setuptools
+
+sudo apt -y install python3-psycopg2
+
+# sudo apt -y install etcd-client  
+# etcd-client Не является обязательной программой для установки и работы с сервером etcd 
+etcd-client (etcdctl) может быть настроен для работы с сервером etcd, но по умолчанию он совместим только с API версии 2. 
+Чтобы использовать API версии 3, перед запуском etcdctl необходимо явно установить переменную среды (например, export ETCDCTL_API=3)
+
+Устанавливаем и настраиваем Patroni 
+
+sudo apt -y install patroni
+
+sudo mkdir -p /data/patroni
+sudo chown postgres:postgres /data/patroni
+sudo chmod 700 /data/patroni
+
+Cоздаем службу systemd. 
+
+sudo vim /etc/systemd/system/patroni.service
+
+[Unit]
+Description=High availability PostgreSQL Cluster
+After=syslog.target network.target
+[Service]
+Type=simple
+User=postgres
+Group=postgres
+ExecStart=/usr/bin/patroni /etc/patroni/config.yml
+KillMode=process
+TimeoutSec=30
+Restart=no
+[Install]
+WantedBy=multi-user.target
+
+
+
+Создаем  файл конфигурации Patroni в  фомате  yaml (https://patroni.readthedocs.io/en/latest/yaml_configuration.html)
+
+node1 
+
+sudo vim /etc/patroni/config.yml
+
+
+scope: postgres
+namespace: /db/
+name: node1
+restapi:
+    listen: 192.168.3.130:8008
+    connect_address: 192.168.3.130:8008
+
+etcd3:
+  hosts:
+    192.168.3.129:2379,192.168.3.135:2379,192.168.3.134:2379
+
+bootstrap:
+  dcs:
+    ttl: 30
+    loop_wait: 10
+    retry_timeout: 10
+    maximum_lag_on_failover: 1048576
+
+    postgresql:
+      use_pg_rewind: true
+      use_slots: true
+      parameters:
+
+  initdb:
+  - encoding: UTF8
+  - data-checksums
+
+  pg_hba:
+  - host replication replicator 127.0.0.1/32 md5
+  - host replication replicator 192.168.3.130/0 md5
+  - host replication replicator 192.168.3.131/0 md5
+  - host replication replicator 192.168.3.133/0 md5
+  - host all all 0.0.0.0/0 md5
+
+  users:
+    admin:
+      password: admin
+      options:
+        - createrole
+        - createdb
+
+postgresql:
+  listen: 192.168.3.130:5432
+  connect_address: 192.168.3.130:5432
+  data_dir: /data/patroni
+  pgpass: /tmp/pgpass
+
+  authentication:
+    replication:
+      username: replicator
+      password: admin@123
+
+    superuser:
+      username: postgres
+      password: admin@123
+
+  parameters:
+      unix_socket_directories: '.'
+
+  remove_data_directory_on_rewind_failure: true
+  remove_data_directory_on_diverged_timelines: true
+  
+tags:
+    nofailover: false
+    noloadbalance: false
+    clonefrom: false
+    nosync: false
+
+
+
+node2 /etc/patroni/config.yml
+
+scope: postgres
+namespace: /db/
+name: node2
+
+restapi:
+    listen: 192.168.3.131:8008
+    connect_address: 192.168.3.131:8008
+
+etcd3:
+  hosts:
+    192.168.3.129:2379,192.168.3.135:2379,192.168.3.134:2379
+
+bootstrap:
+  dcs:
+    ttl: 30
+    loop_wait: 10
+    retry_timeout: 10
+    maximum_lag_on_failover: 1048576
+
+    postgresql:
+      use_pg_rewind: true
+      use_slots: true
+      parameters:
+
+  initdb:
+  - encoding: UTF8
+  - data-checksums
+
+  pg_hba:
+  - host replication replicator 127.0.0.1/32 md5
+  - host replication replicator 192.168.3.130/0 md5
+  - host replication replicator 192.168.3.131/0 md5
+  - host replication replicator 192.168.3.133/0 md5
+  - host all all 0.0.0.0/0 md5
+
+  users:
+    admin:
+      password: admin
+      options:
+        - createrole
+        - createdb
+
+postgresql:
+  listen: 192.168.3.131:5432
+  connect_address: 192.168.3.131:5432
+  data_dir: /data/patroni
+  pgpass: /tmp/pgpass
+
+  authentication:
+    replication:
+      username: replicator
+      password: admin@123
+
+    superuser:
+      username: postgres
+      password: admin@123
+
+  parameters:
+      unix_socket_directories: '.'
+
+  remove_data_directory_on_rewind_failure: true
+  remove_data_directory_on_diverged_timelines: true
+
+tags:
+    nofailover: false
+    noloadbalance: false
+    clonefrom: false
+
+
+node3 /etc/patroni/config.yml
+
+
+scope: postgres
+namespace: /db/
+name: node3
+
+restapi:
+    listen: 192.168.3.133:8008
+    connect_address: 192.168.3.133:8008
+
+etcd3:
+  hosts:
+    192.168.3.129:2379,192.168.3.135:2379,192.168.3.134:2379
+
+bootstrap:
+  dcs:
+    ttl: 30
+    loop_wait: 10
+    retry_timeout: 10
+    maximum_lag_on_failover: 1048576
+
+    postgresql:
+      use_pg_rewind: true
+      use_slots: true
+      parameters:
+
+  initdb:
+  - encoding: UTF8
+  - data-checksums
+
+  pg_hba:
+  - host replication replicator 127.0.0.1/32 md5
+  - host replication replicator 192.168.3.130/0 md5
+  - host replication replicator 192.168.3.131/0 md5
+  - host replication replicator 192.168.3.133/0 md5
+  - host all all 0.0.0.0/0 md5
+
+  users:
+    admin:
+      password: admin
+      options:
+        - createrole
+        - createdb
+
+postgresql:
+  listen: 192.168.3.133:5432
+  connect_address: 192.168.3.133:5432
+  data_dir: /data/patroni
+  pgpass: /tmp/pgpass
+
+  authentication:
+    replication:
+      username: replicator
+      password: admin@123
+
+    superuser:
+      username: postgres
+      password: admin@123
+
+  parameters:
+      unix_socket_directories: '.'
+
+  remove_data_directory_on_rewind_failure: true
+  remove_data_directory_on_diverged_timelines: true
+
+tags:
+    nofailover: false
+    noloadbalance: false
+    clonefrom: false
+
+
+
+
+Параметры:
+scope - название кластера
+namespace - Путь в хранилище конфигурации, где Patroni будет хранить информацию о кластере. Значение по умолчанию: «/service»
+name - имя хоста. Должно быть уникальным для кластера
+restapi:
+listen - IP-адрес (или имя хоста) и порт, который Patroni будет прослушивать для REST API
+connect_address - IP-адрес (или имя хоста) и порт для доступа к REST API Patroni. Все члены кластера должны иметь возможность подключаться к этому адресу
+bootstrap:
+method - cпециальный скрипт, который будет использоваться для начальной загрузки этого кластера
+initdb - (необязательно) Список параметров, которые будут переданы в initdb
+dcs - Глобальная динамическая конфигурация кластера
+pg_hba -Список строк, которые Patroni будет использовать для создания pg_hba.conf
+postgresql.use_pg_rewind - Использовать pg_rewind. Обратите внимание, что либо кластер должен быть инициализирован с использованием контрольных сумм страниц данных (опция --data-checksums для initdb) и/или для параметра wal_log_hints должно быть установлено значение on, либо pg_rewind не будет работать
+postgresql.use_slots - использовать replication slots
+maximum_lag_on_failover — определяет максимальное количество байт, на которые может отставать реплика от ведущего сервера, участвующая в выборах нового лидера.
+postgresql.parameters - Список настроек конфигурации для Postgres. Необходимо воспользовааться  "калькулятором" конфигурации Postgres для тонкой настройки конфигурации для вашего сервера (vCPU, RAM, max connections и т.д.)
+etcd или etcd3 - Настройка подключения к etcd кластеру. Для версии кластера etcd v3 используйте etcd3
+retry_timeout - указывает время ожидания перед повторной попыткой операции в системе распределённой конфигурации (DCS) Patroni. начение 10 в секундах. Это предотвращает зависание соединений во время операций, если серверы исчезают из-за проблем с сетью. 
+loop_wait - указывает интервал между итерациями цикла обработки событий. По умолчанию — 10 секунд, минимальное возможное значение — 1 секунда
+ttl - в конфигурации Patroni для кластера PostgreSQL означает, что время жизни (TTL) ключа или сессии лидера кластера — 30 секунд. TTL влияет на то, когда Patroni будет переключать мастера кластера. При этом 2 × retry_timeout + loop_wait должны быть меньше ttl
+postgresql
+listen - IP-адрес + порт, который слушает Postgres; должен быть доступен с других узлов кластера, если вы используете потоковую репликацию. Допускается использование нескольких адресов, разделенных запятыми, при условии, что компонент порта добавляется после последнего через двоеточие, т. е. прослушивание: 127.0.0.1 , 127.0.0.2:5432 . Patroni будет использовать первый адрес из этого списка для установки локального подключения к узлу PostgreSQL.
+connect_address -IP-адрес + порт, через который Postgres доступен из других нод и приложений.
+authentication.superuser -Суперпользователь, задается во время инициализации (initdb) и позже используется Patroni для подключения к postgres.
+authentication.replication - Пользователь репликации; будет создан во время инициализации. Реплики будут использовать этого пользователя для доступа к источнику репликации посредством потоковой репликации.
+data_dir -Расположение каталога данных Postgres, существующего или инициализируемого Patroni
+config_dir -Расположение каталога конфигурации Postgres по умолчанию — каталог данных. Должен быть доступен для записи Patroni.
+pgpass - Путь к файлу паролей .pgpass. Patroni создает этот файл перед выполнением pg_basebackup, сценария post_init и при некоторых других обстоятельствах. Местоположение должно быть доступно для записи Patroni.
+remove_data_directory_on_rewind_failure - Если этот параметр включен, Patroni удалит каталог данных PostgreSQL и заново создаст реплику. В противном случае он попытается следовать за новым лидером. Значение по умолчанию — false.
+remove_data_directory_on_diverged_timelines - Patroni удалит каталог данных PostgreSQL и заново создаст реплику, если заметит, что сроки расходятся и бывший основной сервер не может начать потоковую передачу с нового основного сервера. Эта опция полезна, когда pg_rewind невозможно использовать. При выполнении проверки расхождения сроков в PostgreSQL v10 и более ранних версиях Patroni попытается подключиться с учетными данными репликации к базе данных «postgres». Следовательно, такой доступ должен быть разрешен в файле pg_hba.conf. Значение по умолчанию —false.
+use_unix_socket -Указывает, что Patroni предпочтет использовать сокеты unix для подключения к кластеру. Значение по умолчанию — false. Если определен unix_socket_directories, Patroni будет использовать первое подходящее значение для подключения к кластеру. Если подключение не удастся, то Patroni вернется к использованию tcp, . Если unix_socket_directories не указан в postgresql.parameters, Patroni будет использовать значение по умолчанию, и опустит хост в параметрах соединения.
+parameters -Список настроек конфигурации для Postgres
+
+Перезапустите  службу и добавьте в автозагрузку
+
+sudo systemctl daemon-reload
+sudo systemctl restart patroni
+sudo systemctl enable patroni
+
+Проверьте сататус службы
+sudo systemctl status patroni
+
+Проверьте статус кластера Patroni.
+
+patronictl -c /etc/patroni/config.yml list
+
+
+Устанавливаем и настраиваем Pgbouncer на node1, node2, node3 .
+
+sudo apt-get install pgbouncer -y
+sudo mv /etc/pgbouncer/pgbouncer.ini{,.original}
+sudo vim /etc/pgbouncer/pgbouncer.ini
+
+node1 
+
+[databases]
+postgres = host=192.168.3.130  port=5432 dbname=postgres 
+home = host=192.168.3.130  port=5432 dbname=home
+work = host=192.168.3.130  port=5432 dbname=work
+* = host =localhost port=5432
+
+[pgbouncer]
+logfile = /var/log/postgresql/pgbouncer.log
+pidfile = /var/run/postgresql/pgbouncer.pid
+listen_addr = *
+listen_port = 6432
+unix_socket_dir = /var/run/postgresql
+auth_type = md5
+#auth_type = trust
+auth_file = /etc/pgbouncer/userlist.txt
+auth_user = postgres
+auth_query = SELECT usename, passwd FROM pg_shadow WHERE usename=$1
+#admin_users = pgbouncer, postgres
+admin_users = postgres
+ignore_startup_parameters = extra_float_digits,geqo,search_path
+
+pool_mode = session
+#pool_mode = transaction
+server_reset_query = DISCARD ALL
+max_client_conn = 10000
+#default_pool_size = 20
+reserve_pool_size = 1
+reserve_pool_timeout = 1
+max_db_connections = 1000
+#max_client_conn = 900
+default_pool_size = 500
+pkt_buf = 8192
+listen_backlog = 4096
+log_connections = 1
+log_disconnections = 1
+
+
+node2  
+
+[databases]
+postgres = host=192.168.3.131  port=5432 dbname=postgres
+home = host=192.168.3.131  port=5432 dbname=home
+work = host=192.168.3.131  port=5432 dbname=work
+* = host =localhost port=5432
+
+
+[pgbouncer]
+logfile = /var/log/postgresql/pgbouncer.log
+pidfile = /var/run/postgresql/pgbouncer.pid
+listen_addr = *
+listen_port = 6432
+unix_socket_dir = /var/run/postgresql
+auth_type = md5
+#auth_type = trust
+auth_file = /etc/pgbouncer/userlist.txt
+auth_user = postgres
+auth_query = SELECT usename, passwd FROM pg_shadow WHERE usename=$1
+#admin_users = pgbouncer, postgres
+admin_users = postgres
+ignore_startup_parameters = extra_float_digits,geqo,search_path
+
+pool_mode = session
+#pool_mode = transaction
+server_reset_query = DISCARD ALL
+max_client_conn = 10000
+#default_pool_size = 20
+reserve_pool_size = 1
+reserve_pool_timeout = 1
+max_db_connections = 1000
+#max_client_conn = 900
+default_pool_size = 500
+pkt_buf = 8192
+listen_backlog = 4096
+log_connections = 1
+log_disconnections = 1
+
+
+node3 
+
+[databases]
+postgres = host=192.168.3.133  port=5432 dbname=postgres
+home = host=192.168.3.133  port=5432 dbname=home
+work = host=192.168.3.133  port=5432 dbname=work
+* = host =localhost port=5432
+
+
+[pgbouncer]
+logfile = /var/log/postgresql/pgbouncer.log
+pidfile = /var/run/postgresql/pgbouncer.pid
+listen_addr = *
+listen_port = 6432
+unix_socket_dir = /var/run/postgresql
+auth_type = md5
+#auth_type = trust
+auth_file = /etc/pgbouncer/userlist.txt
+auth_user = postgres
+auth_query = SELECT usename, passwd FROM pg_shadow WHERE usename=$1
+#admin_users = pgbouncer, postgres
+admin_users = postgres
+ignore_startup_parameters = extra_float_digits,geqo,search_path
+
+pool_mode = session
+#pool_mode = transaction
+server_reset_query = DISCARD ALL
+max_client_conn = 10000
+#default_pool_size = 20
+reserve_pool_size = 1
+reserve_pool_timeout = 1
+max_db_connections = 1000
+#max_client_conn = 900
+default_pool_size = 500
+pkt_buf = 8192
+listen_backlog = 4096
+log_connections = 1
+log_disconnections = 1
+
+
+
+Настраиваем авторизацию на node1, node2, node3: 
+(Пользователи уже должны существовать в Postgres.) В этом файле нам нужно указать в первом поле имя пользователей  и во втором  пароли наших пользователей либо в открытом текстовом  
+виде (небезопасно), либо шифрованые используя  хеш пароля MD5, либо секрет SCRAM. Формат записи в данном случае:  "login"  "<scram-sha-256 + хеш пароля для пользователя pgbouncer>" 
+https://www.pgbouncer.org/config.html
+
+node1, node2 , node3 
+sudo touch /etc/pgbouncer/userlist.txt
+sudo psql -h 192.168.3.130 -p 5432 -U postgres  -d postgres -c "SELECT concat('\"', usename, '\" \"', passwd, '\"') FROM pg_shadow" >> /etc/pgbouncer/userlist.txt
+
+Проверяем: 
+
+cat   /etc/pgbouncer/userlist.txt
+
+"postgres" "SCRAM-SHA-256$4096:LLybQbD5YEMco9YwmmuwaA==$9weeEe01S6N72SaWVihDrcOnRN0iNlFFF3YHZkkRQHQ=:eX4yMYdX0OvThV6nQw345YhJSarWJ/eUlurtD7lSCC4="
+"replicator" "SCRAM-SHA-256$4096:cwdN6uX0SpDVTLwS7DDtSA==$2hjO6uUvAlQlerrTB9oIxKHKNYncgOL1rhjmuW8Wpcs=:l2qiIEVc7Y3fXFZ8sSPAUyNJL12NzjJcbepv1wRrDYM="
+
+
+Перезапускаем  pgbouncer  и добавляем  в автозагрузку:
+sudo systemctl restart pgbouncer
+sudo systemctl enable pgbouncer
+
+Проверяем статус службы:
+
+sudo systemctl status   pgbouncer
+
+Проверяем  возможность подключения к базе данных PostgreSQL через PgBouncer:
+
+psql -h 127.0.0.1 -p 6432 -U postgres -d postgres
+
+
+
+5 Устанавливаем и настраиваем HAProxy, keeplived на haproxynode1, haproxynode2
+
+
+sudo apt update && sudo apt upgrade -y
+sudo apt install haproxy keepalived -y
+
+Настраиваем HAProxy на  haproxynode1, haproxynode2
+
+sudo vim /etc/haproxy/haproxy.cfg
+
+global
+    maxconn 100
+
+defaults
+    log    global
+    mode    tcp
+    retries 2
+    timeout client 30m
+    timeout connect 4s
+    timeout server 30m
+    timeout check 5s
+
+listen stats
+    mode http
+    bind *:7000
+    stats enable
+    stats uri /
+
+listen primary
+    bind *:5000
+    option httpchk OPTIONS /master
+    http-check expect status 200
+    default-server inter 3s fall 3 rise 2 on-marked-down shutdown-sessions
+    server node1 node1:6432 maxconn 100 check port 8008
+    server node2 node2:6432 maxconn 100 check port 8008
+    server node3 node3:6432 maxconn 100 check port 8008
+
+listen standbys
+    balance roundrobin
+    bind *:5001
+    option httpchk OPTIONS /replica
+    http-check expect status 200
+    default-server inter 3s fall 3 rise 2 on-marked-down shutdown-sessions
+    server node1 node1:6432 maxconn 100 check port 8008
+    server node2 node2:6432 maxconn 100 check port 8008
+    server node3 node3:6432 maxconn 100 check port 8008
+
+
+
+В данной конфигурации будет производится балансировка трафика в кластере PostgreSQL
+Операции на запись, приходящие на haproxynode1, haproxynode2 будут  направляются на сервер с ролью master через порт 5000
+Операции на чтение, приходящие на haproxynode1, haproxynode2 будут  направляются на сервер с ролью slave через порт 5001
+HAProxy будет взаимодействовать с PostgreSQL через PgBouncer через порт 6432.
+HAProxy выполнит проверку работоспособности кластера из Patroni на порту 8008. 
+Статистика HaProxy будет доступна на порту 7000.
+Единая точка входа для подключение к БД  будет  осуществляется через VIP порт 5000/50001 по протоколу VRRT , через инструмент keepalived.  
+
+
+Перезапускаем  haproxy  и добавляем  в автозагрузку:
+sudo systemctl restart haproxy
+sudo systemctl enable haproxy
+
+Проверяем статус службы:
+
+sudo systemctl status    haproxy
+
+
+
+Настраиваем keepalived на  haproxynode1, haproxynode2
+
+
+
+haproxynode1 sudo vim /etc/keepalived/keepalived.conf
+
+
+global_defs {
+        router_id MASTER
+}
+
+vrrp_script chk_haproxy {
+  script "/usr/bin/killall -0 haproxy" # check the haproxy process
+  interval 2                  # every 2 seconds
+  weight 2                    # add 2 points if OK
+}
+
+vrrp_instance haproxynode {
+  interface ens33     # interface to monitor
+  state MASTER                # MASTER on haproxynode1, BACKUP on haproxynode2
+  virtual_router_id 51
+  priority 101                # 101 on haproxynode1, 100 on haproxynode2
+
+  virtual_ipaddress {
+    192.168.3.140/24          # virtual ip address
+  }
+
+  track_script {
+    chk_haproxy
+  }
+}
+
+
+Создаем  службу systemd
+
+sudo vim /lib/systemd/system/keepalived.service
+
+[Unit]
+Description=Keepalive Daemon (LVS and VRRP)
+After=network-online.target
+Wants=network-online.target
+Documentation=man:keepalived(8)
+Documentation=man:keepalived.conf(5)
+Documentation=man:genhash(1)
+Documentation=https://keepalived.org
+ConditionFileNotEmpty=/etc/keepalived/keepalived.conf
+
+[Service]
+Type=notify
+EnvironmentFile=-/etc/default/keepalived
+ExecStart=/usr/sbin/keepalived --dont-fork $DAEMON_ARGS
+ExecReload=/bin/kill -HUP $MAINPID
+
+[Install]
+WantedBy=multi-user.target
+
+
+haproxynode2
+
+global_defs {
+        router_id BACKUP
+}
+
+vrrp_script chk_haproxy {
+  script "/usr/bin/killall -0 haproxy" # check the haproxy process
+  interval 2                  # every 2 seconds
+  weight 2                    # add 2 points if OK
+}
+
+vrrp_instance haproxynode {
+  interface ens33            # interface to monitor
+  state BACKUP                # MASTER on haproxynode1, BACKUP on haproxynode2
+  virtual_router_id 51
+  priority 100                # 101 on haproxynode1, 100 on haproxynode2
+
+  virtual_ipaddress {
+    192.168.3.140/24          # virtual ip address
+  }
+
+  track_script {
+    chk_haproxy
+  }
+}
+
+
+
+
+Создаем  службу systemd
+
+sudo vim /lib/systemd/system/keepalived.service
+
+[Unit]
+Description=Keepalive Daemon (LVS and VRRP)
+After=network-online.target
+Wants=network-online.target
+Documentation=man:keepalived(8)
+Documentation=man:keepalived.conf(5)
+Documentation=man:genhash(1)
+Documentation=https://keepalived.org
+ConditionFileNotEmpty=/etc/keepalived/keepalived.conf
+
+[Service]
+Type=notify
+EnvironmentFile=-/etc/default/keepalived
+ExecStart=/usr/sbin/keepalived --dont-fork $DAEMON_ARGS
+ExecReload=/bin/kill -HUP $MAINPID
+
+[Install]
+WantedBy=multi-user.target
+
+
+# В пареметр  script - "killall -0 haproxy" - Демон keepalived  проверяет запущен ли процесс HAProxy, запуская раз в 2 секунды команду «killall -0 haproxy». Она возвращает код 0 если процесс haproxy есть, 
+и 1 если его нет. Если haproxy процесс остутсвует, демон keepalived просигналит аварию по vrrp, и снимет виртуальный ip (VIP).
+VIP сразу же  перейдет на следующий по приоритету сервер, с рабочим haproxy.
+Параметр virtual_ipaddress  - указывает виртуальный IP-адрес (VIP), который будет управляться определённым узлом (VRRP-инстансом). это IP-адрес, который не привязан к конкретному физическому интерфейсу. 
+Он используется для обеспечения доступа к сервису, который работает на нескольких серверах (например, в кластере). В случае отказа одного сервера VIP может быть перенесён на другой сервер, обеспечивая непрерывность работы сервиса
+В нашем случае VIP 192.168.3.140 , будет ипользоваться как единая точка входа для клиента. 
+
+
+Перезапустите  службу и добавьте в автозагрузку
+
+sudo systemctl daemon-reload
+sudo systemctl restart keepalived
+sudo systemctl enable keepalived
+
+Проверьте сататус службы
+sudo systemctl status keepalived
+
+
+Проверить состояние HAproxу, ведущий и резервные ноды  можно перейдя по адресу http://192.168.3.132:7000/
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ 

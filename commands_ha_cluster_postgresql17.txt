@@ -1,0 +1,689 @@
+VM: etcdnode1        IP: 192.168.3.129   	Role: etcd
+VM: etcdnode2        IP: 192.168.3.135  	Role: etcd
+VM: etcdnode3        IP: 192.168.3.134  	Role: etcd
+VM: node1	           IP: 192.168.3.130	  Role: Postgresql, Patroni, PgBouncer 
+VM: node2	           IP: 192.168.3.131    Role: Postgresql, Patroni, PgBouncer  
+VM: node2	           IP: 192.168.3.133	  Role: Postgresql, Patroni, PgBouncer
+VM: haproxynode1     IP: 192.168.3.132	  Role: HA Proxy , keeplived  
+VM: haproxynode2     IP: 192.168.3.136	  Role: HA Proxy , keeplived
+VRRP-VIP             IP:192.168.3.140     Role: single entry point.
+
+
+all hosts 
+
+sudo hostnamectl set-hostname etcdnode1
+sudo hostnamectl set-hostname etcdnode2
+sudo hostnamectl set-hostname etcdnode3
+sudo hostnamectl set-hostname node1
+sudo hostnamectl set-hostname node2
+sudo hostnamectl set-hostname node3
+sudo hostnamectl set-hostname haproxynode1
+sudo hostnamectl set-hostname haproxynode2
+
+sudo vim /etc/hosts
+192.168.3.129 etcdnode1
+192.168.3.135 etcdnode2
+192.168.3.134 etcdnode3
+192.168.3.130 node1
+192.168.3.131 node2
+192.168.3.133 node3
+192.168.3.132 haproxynode1 
+192.168.3.136 haproxynode2
+
+
+sudo apt update && sudo apt upgrade -y
+sudo apt install curl wget -y
+sudo reboot
+
+
+etcdnode1, etcdnode2, etcdnode3
+
+sudo wget -q --show-progress "https://github.com/etcd-io/etcd/releases/download/v3.5.0/etcd-v3.5.0-linux-amd64.tar.gz"
+sudo tar zxf etcd-v3.5.0-linux-amd64.tar.gz
+sudo mv etcd-v3.5.0-linux-amd64/etcd* /usr/bin/
+sudo chmod +x /usr/bin/etcd*
+vim  /etc/systemd/system/etcd.service
+
+[Unit]
+Description=etcd
+
+[Service]
+Type=notify
+EnvironmentFile=/etc/etcd
+ExecStart=/usr/bin/etcd
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+
+
+etcdnode1
+sudo vim /etc/etcd
+
+ETCD_DATA_DIR="/var/lib/etcd/"
+ETCD_NAME="etcdnode1"
+ETCD_LISTEN_CLIENT_URLS="http://192.168.3.129:2379,http://127.0.0.1:2379"
+ETCD_LISTEN_PEER_URLS="http://192.168.3.129:2380"
+ETCD_ADVERTISE_CLIENT_URLS="http://192.168.3.129:2379"
+ETCD_INITIAL_ADVERTISE_PEER_URLS="http://192.168.3.129:2380"
+ETCD_INITIAL_CLUSTER="etcdnode1=http://192.168.3.129:2380,etcdnode2=http://192.168.3.135:2380,etcdnode3=http://192.168.3.134:2380"
+ETCD_INITIAL_CLUSTER_STATE="new"    # Необходимо запустить  первый раз , первую ноду  etcd1  со значением  "new"
+ETCD_INITIAL_CLUSTER_TOKEN="etcd-cluster"
+ETCD_ELECTION_TIMEOUT="10000"
+ETCD_HEARTBEAT_INTERVAL="2000"
+ETCD_INITIAL_ELECTION_TICK_ADVANCE="false"
+
+etcdnode2
+sudo vim /etc/etcd
+
+ETCD_DATA_DIR="/var/lib/etcd/"
+ETCD_NAME="etcdnode2"
+ETCD_LISTEN_CLIENT_URLS="http://192.168.3.135:2379,http://127.0.0.1:2379"
+ETCD_LISTEN_PEER_URLS="http://192.168.3.135:2380"
+ETCD_ADVERTISE_CLIENT_URLS="http://192.168.3.135:2379"
+ETCD_INITIAL_ADVERTISE_PEER_URLS="http://192.168.3.135:2380"
+ETCD_INITIAL_CLUSTER="etcdnode1=http://192.168.3.129:2380,etcdnode2=http://192.168.3.135:2380,etcdnode3=http://192.168.3.134:2380"
+ETCD_INITIAL_CLUSTER_STATE="existing"
+ETCD_INITIAL_CLUSTER_TOKEN="etcd-cluster"
+ETCD_ELECTION_TIMEOUT="10000"
+ETCD_HEARTBEAT_INTERVAL="2000"
+ETCD_INITIAL_ELECTION_TICK_ADVANCE="false"
+
+etcdnode3
+sudo vim /etc/etcd
+
+ETCD_DATA_DIR="/var/lib/etcd/"
+ETCD_NAME="etcdnode3"
+ETCD_LISTEN_CLIENT_URLS="http://192.168.3.134:2379,http://127.0.0.1:2379"
+ETCD_LISTEN_PEER_URLS="http://192.168.3.134:2380"
+ETCD_ADVERTISE_CLIENT_URLS="http://192.168.3.134:2379"
+ETCD_INITIAL_ADVERTISE_PEER_URLS="http://192.168.3.134:2380"
+ETCD_INITIAL_CLUSTER="etcdnode1=http://192.168.3.129:2380,etcdnode2=http://192.168.3.135:2380,etcdnode3=http://192.168.3.134:2380"
+ETCD_INITIAL_CLUSTER_STATE="existing"
+ETCD_INITIAL_CLUSTER_TOKEN="etcd-cluster"
+ETCD_ELECTION_TIMEOUT="10000"
+ETCD_HEARTBEAT_INTERVAL="2000"
+ETCD_INITIAL_ELECTION_TICK_ADVANCE="false"
+
+
+etcdnode1, etcdnode2, etcdnode3
+
+systemctl daemon-reload
+sudo systemctl restart etcd
+sudo systemctl enable etcd
+sudo systemctl status etcd
+etcdctl --write-out=table endpoint status --cluster
+etcdctl --cluster=true endpoint
+sudo systemctl stop etcd 
+
+sudo vim /etc/etcd 
+ETCD_INITIAL_CLUSTER_STATE= в состояние "existing"   # change the parameter on hosts etcdnode1, etcdnode2, etcdnode3
+
+sudo systemctl restart etcd
+sudo systemctl status etcd
+etcdctl --write-out=table endpoint status --cluster
+etcdctl --cluster=true endpoint health
+etcdctl endpoint health --cluster -w table
+
+PostgreSQL 17, Patroni, PgBouncer on node1,node2, node3
+
+sudo apt install -y curl ca-certificates
+sudo install -d /usr/share/postgresql-common/pgdg
+sudo curl -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc --fail https://www.postgresql.org/media/keys/ACCC4CF8.asc
+sudo sh -c 'echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] 
+https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list'
+sudo apt update && sudo apt upgrade -y
+sudo apt -y install postgresql
+sudo systemctl stop postgresql
+sudo ln -s /usr/lib/postgresql/17/bin/* /usr/sbin/
+sudo apt -y install python3 python3-pip
+sudo apt -y install python3-testresources
+sudo apt -y install --only-upgrade python3-setuptools
+sudo apt -y install python3-psycopg2
+sudo apt -y install patroni
+sudo mkdir -p /data/patroni
+sudo chown postgres:postgres /data/patroni
+sudo chmod 700 /data/patroni
+
+sudo vim /etc/systemd/system/patroni.service
+
+[Unit]
+Description=High availability PostgreSQL Cluster
+After=syslog.target network.target
+[Service]
+Type=simple
+User=postgres
+Group=postgres
+ExecStart=/usr/bin/patroni /etc/patroni/config.yml
+KillMode=process
+TimeoutSec=30
+Restart=no
+[Install]
+WantedBy=multi-user.target
+
+
+
+node1 
+sudo vim /etc/patroni/config.yml
+
+
+scope: postgres
+namespace: /db/
+name: node1
+restapi:
+    listen: 192.168.3.130:8008
+    connect_address: 192.168.3.130:8008
+
+etcd3:
+  hosts:
+    192.168.3.129:2379,192.168.3.135:2379,192.168.3.134:2379
+
+bootstrap:
+  dcs:
+    ttl: 30
+    loop_wait: 10
+    retry_timeout: 10
+    maximum_lag_on_failover: 1048576
+
+    postgresql:
+      use_pg_rewind: true
+      use_slots: true
+      parameters:
+
+  initdb:
+  - encoding: UTF8
+  - data-checksums
+
+  pg_hba:
+  - host replication replicator 127.0.0.1/32 md5
+  - host replication replicator 192.168.3.130/0 md5
+  - host replication replicator 192.168.3.131/0 md5
+  - host replication replicator 192.168.3.133/0 md5
+  - host all all 0.0.0.0/0 md5
+
+  users:
+    admin:
+      password: admin
+      options:
+        - createrole
+        - createdb
+
+postgresql:
+  listen: 192.168.3.130:5432
+  connect_address: 192.168.3.130:5432
+  data_dir: /data/patroni
+  pgpass: /tmp/pgpass
+
+  authentication:
+    replication:
+      username: replicator
+      password: admin@123
+
+    superuser:
+      username: postgres
+      password: admin@123
+
+  parameters:
+      unix_socket_directories: '.'
+
+  remove_data_directory_on_rewind_failure: true
+  remove_data_directory_on_diverged_timelines: true
+  
+tags:
+    nofailover: false
+    noloadbalance: false
+    clonefrom: false
+    nosync: false
+
+
+
+node2 
+sudo vim /etc/patroni/config.yml
+
+scope: postgres
+namespace: /db/
+name: node2
+
+restapi:
+    listen: 192.168.3.131:8008
+    connect_address: 192.168.3.131:8008
+
+etcd3:
+  hosts:
+    192.168.3.129:2379,192.168.3.135:2379,192.168.3.134:2379
+
+bootstrap:
+  dcs:
+    ttl: 30
+    loop_wait: 10
+    retry_timeout: 10
+    maximum_lag_on_failover: 1048576
+
+    postgresql:
+      use_pg_rewind: true
+      use_slots: true
+      parameters:
+
+  initdb:
+  - encoding: UTF8
+  - data-checksums
+
+  pg_hba:
+  - host replication replicator 127.0.0.1/32 md5
+  - host replication replicator 192.168.3.130/0 md5
+  - host replication replicator 192.168.3.131/0 md5
+  - host replication replicator 192.168.3.133/0 md5
+  - host all all 0.0.0.0/0 md5
+
+  users:
+    admin:
+      password: admin
+      options:
+        - createrole
+        - createdb
+
+postgresql:
+  listen: 192.168.3.131:5432
+  connect_address: 192.168.3.131:5432
+  data_dir: /data/patroni
+  pgpass: /tmp/pgpass
+
+  authentication:
+    replication:
+      username: replicator
+      password: admin@123
+
+    superuser:
+      username: postgres
+      password: admin@123
+
+  parameters:
+      unix_socket_directories: '.'
+
+  remove_data_directory_on_rewind_failure: true
+  remove_data_directory_on_diverged_timelines: true
+
+tags:
+    nofailover: false
+    noloadbalance: false
+    clonefrom: false
+
+
+node3 
+sudo vim /etc/patroni/config.yml
+
+
+scope: postgres
+namespace: /db/
+name: node3
+
+restapi:
+    listen: 192.168.3.133:8008
+    connect_address: 192.168.3.133:8008
+
+etcd3:
+  hosts:
+    192.168.3.129:2379,192.168.3.135:2379,192.168.3.134:2379
+
+bootstrap:
+  dcs:
+    ttl: 30
+    loop_wait: 10
+    retry_timeout: 10
+    maximum_lag_on_failover: 1048576
+
+    postgresql:
+      use_pg_rewind: true
+      use_slots: true
+      parameters:
+
+  initdb:
+  - encoding: UTF8
+  - data-checksums
+
+  pg_hba:
+  - host replication replicator 127.0.0.1/32 md5
+  - host replication replicator 192.168.3.130/0 md5
+  - host replication replicator 192.168.3.131/0 md5
+  - host replication replicator 192.168.3.133/0 md5
+  - host all all 0.0.0.0/0 md5
+
+  users:
+    admin:
+      password: admin
+      options:
+        - createrole
+        - createdb
+
+postgresql:
+  listen: 192.168.3.133:5432
+  connect_address: 192.168.3.133:5432
+  data_dir: /data/patroni
+  pgpass: /tmp/pgpass
+
+  authentication:
+    replication:
+      username: replicator
+      password: admin@123
+
+    superuser:
+      username: postgres
+      password: admin@123
+
+  parameters:
+      unix_socket_directories: '.'
+
+  remove_data_directory_on_rewind_failure: true
+  remove_data_directory_on_diverged_timelines: true
+
+tags:
+    nofailover: false
+    noloadbalance: false
+    clonefrom: false
+
+
+sudo systemctl daemon-reload
+sudo systemctl restart patroni
+sudo systemctl enable patroni
+sudo systemctl status patroni
+patronictl -c /etc/patroni/config.yml list
+
+
+Pgbouncer on  node1, node2, node3
+
+sudo apt-get install pgbouncer -y
+sudo mv /etc/pgbouncer/pgbouncer.ini{,.original}
+
+
+node1
+sudo vim /etc/pgbouncer/pgbouncer.ini
+
+[databases]
+postgres = host=192.168.3.130  port=5432 dbname=postgres 
+home = host=192.168.3.130  port=5432 dbname=home
+work = host=192.168.3.130  port=5432 dbname=work
+* = host =localhost port=5432
+
+[pgbouncer]
+logfile = /var/log/postgresql/pgbouncer.log
+pidfile = /var/run/postgresql/pgbouncer.pid
+listen_addr = *
+listen_port = 6432
+unix_socket_dir = /var/run/postgresql
+auth_type = md5
+#auth_type = trust
+auth_file = /etc/pgbouncer/userlist.txt
+auth_user = postgres
+auth_query = SELECT usename, passwd FROM pg_shadow WHERE usename=$1
+#admin_users = pgbouncer, postgres
+admin_users = postgres
+ignore_startup_parameters = extra_float_digits,geqo,search_path
+
+pool_mode = session
+#pool_mode = transaction
+server_reset_query = DISCARD ALL
+max_client_conn = 10000
+#default_pool_size = 20
+reserve_pool_size = 1
+reserve_pool_timeout = 1
+max_db_connections = 1000
+#max_client_conn = 900
+default_pool_size = 500
+pkt_buf = 8192
+listen_backlog = 4096
+log_connections = 1
+log_disconnections = 1
+
+
+node2
+sudo vim /etc/pgbouncer/pgbouncer.ini  
+
+[databases]
+postgres = host=192.168.3.131  port=5432 dbname=postgres
+home = host=192.168.3.131  port=5432 dbname=home
+work = host=192.168.3.131  port=5432 dbname=work
+* = host =localhost port=5432
+
+
+[pgbouncer]
+logfile = /var/log/postgresql/pgbouncer.log
+pidfile = /var/run/postgresql/pgbouncer.pid
+listen_addr = *
+listen_port = 6432
+unix_socket_dir = /var/run/postgresql
+auth_type = md5
+#auth_type = trust
+auth_file = /etc/pgbouncer/userlist.txt
+auth_user = postgres
+auth_query = SELECT usename, passwd FROM pg_shadow WHERE usename=$1
+#admin_users = pgbouncer, postgres
+admin_users = postgres
+ignore_startup_parameters = extra_float_digits,geqo,search_path
+
+pool_mode = session
+#pool_mode = transaction
+server_reset_query = DISCARD ALL
+max_client_conn = 10000
+#default_pool_size = 20
+reserve_pool_size = 1
+reserve_pool_timeout = 1
+max_db_connections = 1000
+#max_client_conn = 900
+default_pool_size = 500
+pkt_buf = 8192
+listen_backlog = 4096
+log_connections = 1
+log_disconnections = 1
+
+
+node3
+sudo vim /etc/pgbouncer/pgbouncer.ini 
+
+[databases]
+postgres = host=192.168.3.133  port=5432 dbname=postgres
+home = host=192.168.3.133  port=5432 dbname=home
+work = host=192.168.3.133  port=5432 dbname=work
+* = host =localhost port=5432
+
+
+[pgbouncer]
+logfile = /var/log/postgresql/pgbouncer.log
+pidfile = /var/run/postgresql/pgbouncer.pid
+listen_addr = *
+listen_port = 6432
+unix_socket_dir = /var/run/postgresql
+auth_type = md5
+#auth_type = trust
+auth_file = /etc/pgbouncer/userlist.txt
+auth_user = postgres
+auth_query = SELECT usename, passwd FROM pg_shadow WHERE usename=$1
+#admin_users = pgbouncer, postgres
+admin_users = postgres
+ignore_startup_parameters = extra_float_digits,geqo,search_path
+
+pool_mode = session
+#pool_mode = transaction
+server_reset_query = DISCARD ALL
+max_client_conn = 10000
+#default_pool_size = 20
+reserve_pool_size = 1
+reserve_pool_timeout = 1
+max_db_connections = 1000
+#max_client_conn = 900
+default_pool_size = 500
+pkt_buf = 8192
+listen_backlog = 4096
+log_connections = 1
+log_disconnections = 1
+
+node1, node2 , node3 
+sudo touch /etc/pgbouncer/userlist.txt
+sudo psql -h 192.168.3.130 -p 5432 -U postgres  -d postgres -c "SELECT concat('\"', usename, '\" \"', passwd, '\"') FROM pg_shadow" >> /etc/pgbouncer/userlist.txt
+cat   /etc/pgbouncer/userlist.txt
+
+sudo systemctl restart pgbouncer
+sudo systemctl enable pgbouncer
+sudo systemctl status   pgbouncer
+psql -h 127.0.0.1 -p 6432 -U postgres -d postgres
+
+HAProxy, keeplived on haproxynode1, haproxynode2
+
+sudo apt update && sudo apt upgrade -y
+sudo apt install haproxy keepalived -y
+
+configuration settings haproxy on haproxynode1, haproxynode2
+
+sudo vim /etc/haproxy/haproxy.cfg
+
+global
+    maxconn 100
+
+defaults
+    log    global
+    mode    tcp
+    retries 2
+    timeout client 30m
+    timeout connect 4s
+    timeout server 30m
+    timeout check 5s
+
+listen stats
+    mode http
+    bind *:7000
+    stats enable
+    stats uri /
+
+listen primary
+    bind *:5000
+    option httpchk OPTIONS /master
+    http-check expect status 200
+    default-server inter 3s fall 3 rise 2 on-marked-down shutdown-sessions
+    server node1 node1:6432 maxconn 100 check port 8008
+    server node2 node2:6432 maxconn 100 check port 8008
+    server node3 node3:6432 maxconn 100 check port 8008
+
+listen standbys
+    balance roundrobin
+    bind *:5001
+    option httpchk OPTIONS /replica
+    http-check expect status 200
+    default-server inter 3s fall 3 rise 2 on-marked-down shutdown-sessions
+    server node1 node1:6432 maxconn 100 check port 8008
+    server node2 node2:6432 maxconn 100 check port 8008
+    server node3 node3:6432 maxconn 100 check port 8008
+
+sudo systemctl restart haproxy
+sudo systemctl enable haproxy
+sudo systemctl status    haproxy
+
+configuration settings keepalived on  haproxynode1, haproxynode2
+
+haproxynode1 
+sudo vim /etc/keepalived/keepalived.conf
+
+global_defs {
+        router_id MASTER
+}
+
+vrrp_script chk_haproxy {
+  script "/usr/bin/killall -0 haproxy" # check the haproxy process
+  interval 2                  # every 2 seconds
+  weight 2                    # add 2 points if OK
+}
+
+vrrp_instance haproxynode {
+  interface ens33     # interface to monitor
+  state MASTER                # MASTER on haproxynode1, BACKUP on haproxynode2
+  virtual_router_id 51
+  priority 101                # 101 on haproxynode1, 100 on haproxynode2
+
+  virtual_ipaddress {
+    192.168.3.140/24          # virtual ip address
+  }
+
+  track_script {
+    chk_haproxy
+  }
+}
+
+sudo vim /lib/systemd/system/keepalived.service
+
+[Unit]
+Description=Keepalive Daemon (LVS and VRRP)
+After=network-online.target
+Wants=network-online.target
+Documentation=man:keepalived(8)
+Documentation=man:keepalived.conf(5)
+Documentation=man:genhash(1)
+Documentation=https://keepalived.org
+ConditionFileNotEmpty=/etc/keepalived/keepalived.conf
+
+[Service]
+Type=notify
+EnvironmentFile=-/etc/default/keepalived
+ExecStart=/usr/sbin/keepalived --dont-fork $DAEMON_ARGS
+ExecReload=/bin/kill -HUP $MAINPID
+
+[Install]
+WantedBy=multi-user.target
+
+haproxynode2 
+sudo vim /etc/keepalived/keepalived.conf
+
+global_defs {
+        router_id BACKUP
+}
+
+vrrp_script chk_haproxy {
+  script "/usr/bin/killall -0 haproxy" # check the haproxy process
+  interval 2                  # every 2 seconds
+  weight 2                    # add 2 points if OK
+}
+
+vrrp_instance haproxynode {
+  interface ens33            # interface to monitor
+  state BACKUP                # MASTER on haproxynode1, BACKUP on haproxynode2
+  virtual_router_id 51
+  priority 100                # 101 on haproxynode1, 100 on haproxynode2
+
+  virtual_ipaddress {
+    192.168.3.140/24          # virtual ip address
+  }
+
+  track_script {
+    chk_haproxy
+  }
+}
+
+
+ haproxynode1, haproxynode2
+sudo vim /lib/systemd/system/keepalived.service
+
+[Unit]
+Description=Keepalive Daemon (LVS and VRRP)
+After=network-online.target
+Wants=network-online.target
+Documentation=man:keepalived(8)
+Documentation=man:keepalived.conf(5)
+Documentation=man:genhash(1)
+Documentation=https://keepalived.org
+ConditionFileNotEmpty=/etc/keepalived/keepalived.conf
+
+[Service]
+Type=notify
+EnvironmentFile=-/etc/default/keepalived
+ExecStart=/usr/sbin/keepalived --dont-fork $DAEMON_ARGS
+ExecReload=/bin/kill -HUP $MAINPID
+
+[Install]
+WantedBy=multi-user.target
+
+sudo systemctl daemon-reload
+sudo systemctl restart keepalived
+sudo systemctl enable keepalived
+sudo systemctl status keepalived
+
+
+HAproxy web status http://192.168.3.132:7000/
+
