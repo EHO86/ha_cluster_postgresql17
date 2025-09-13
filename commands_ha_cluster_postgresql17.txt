@@ -1,9 +1,9 @@
-VM: etcdnode1        IP: 192.168.3.129   	Role: etcd
-VM: etcdnode2        IP: 192.168.3.135  	Role: etcd
-VM: etcdnode3        IP: 192.168.3.134  	Role: etcd
-VM: node1	           IP: 192.168.3.130	  Role: Postgresql, Patroni, PgBouncer 
-VM: node2	           IP: 192.168.3.131    Role: Postgresql, Patroni, PgBouncer  
-VM: node2	           IP: 192.168.3.133	  Role: Postgresql, Patroni, PgBouncer
+VM: etcdnode1        IP: 192.168.3.129    Role: etcd
+VM: etcdnode2        IP: 192.168.3.135    Role: etcd
+VM: etcdnode3        IP: 192.168.3.134    Role: etcd
+VM: node1	     IP: 192.168.3.130	  Role: Postgresql, Patroni, PgBouncer 
+VM: node2	     IP: 192.168.3.131    Role: Postgresql, Patroni, PgBouncer  
+VM: node2	     IP: 192.168.3.133	  Role: Postgresql, Patroni, PgBouncer
 VM: haproxynode1     IP: 192.168.3.132	  Role: HA Proxy , keeplived  
 VM: haproxynode2     IP: 192.168.3.136	  Role: HA Proxy , keeplived
 VRRP-VIP             IP:192.168.3.140     Role: single entry point.
