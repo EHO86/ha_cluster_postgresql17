@@ -29,7 +29,7 @@ VM: node2	     IP: 192.168.3.131    Role: Postgresql, Patroni, PgBouncer
 VM: node2	     IP: 192.168.3.133	  Role: Postgresql, Patroni, PgBouncer
 VM: haproxynode1     IP: 192.168.3.132	  Role: HA Proxy , keeplived  
 VM: haproxynode2     IP: 192.168.3.136	  Role: HA Proxy , keeplived
-VRRP-VIP             IP:192.168.3.140     Role: single entry point.
+VRRP-VIP             IP: 192.168.3.140     Role: single entry point.
 
 
 5432 TCP Стандартный порт PostgreSQL.
@@ -53,11 +53,11 @@ sudo hostnamectl set-hostname node3
 sudo hostnamectl set-hostname haproxynode1
 sudo hostnamectl set-hostname haproxynode2
 
-2.Обновление и настройка (необходимо выполнить на всех хостах): 
-Отредактируйте файл /etc/hosts и добаьте записи:   
+2.Обновление и настройка (необходимо выполнить на всех хостах) 
+
+Отредактируйте файл /etc/hosts и добаьте записи.   
 
 sudo vim /etc/hosts
-
 192.168.3.129 etcdnode1
 192.168.3.135 etcdnode2
 192.168.3.134 etcdnode3
@@ -78,7 +78,8 @@ sudo apt install curl wget -y
 
 sudo reboot
 
-3. Установка и настройка etcd на etcdnode1, etcdnode2, etcdnode3 (Выполните этот шаг установки на всех трёх хостах) Перед настройкой обязательно прочитать примечание ниже. 
+3. Установка и настройка etcd на etcdnode1, etcdnode2, etcdnode3 (Выполните этот шаг установки на всех трёх хостах) 
+Перед настройкой обязательно прочитать ПРИМЕЧАНИЕ  ниже. 
 
 Загружаем двоичный файл с GitHub,  будем использовать версию  etcd v3.5.0. 
 sudo wget -q --show-progress "https://github.com/etcd-io/etcd/releases/download/v3.5.0/etcd-v3.5.0-linux-amd64.tar.gz"
@@ -162,14 +163,14 @@ ETCD_ELECTION_TIMEOUT="10000"
 ETCD_HEARTBEAT_INTERVAL="2000"
 ETCD_INITIAL_ELECTION_TICK_ADVANCE="false"
 
-Перезагрузите файлы служб  и обновите конфигурацию. Добавьте в автозагрузку службу systemd etcd.
+Перезагрузите файлы служб  и обновите конфигурацию.
 systemctl daemon-reload
 
-Перезапустите etcd  и добавьте в автозагрузку
+Перезапустите  и добавьте в автозагрузку etcd.
 sudo systemctl restart etcd
 sudo systemctl enable etcd
 
-Проверьте статус службы etcd, выполнив эту команду.
+Проверьте статус службы etcd.
 sudo systemctl status etcd
 
 На одном из серверов etcd выполните следующую команду для проверки состояния кластера ETCD, узлов кластера, проверка лидерства:
@@ -180,7 +181,9 @@ etcdctl --cluster=true endpoint
 
 После останавливаем службу etcd
 sudo systemctl stop etcd 
+
 На всех серверах, привести  парметр ETCD_INITIAL_CLUSTER_STATE= в состояние "existing"  
+
 Перезапустить службу etcd.
 sudo systemctl restart etcd
 
@@ -510,7 +513,7 @@ tags:
 
 
 
-Параметры:
+Рассмотрим некоторые параметры:
 scope - название кластера
 namespace - Путь в хранилище конфигурации, где Patroni будет хранить информацию о кластере. Значение по умолчанию: «/service»
 name - имя хоста. Должно быть уникальным для кластера
@@ -685,10 +688,11 @@ log_disconnections = 1
 
 Настраиваем авторизацию на node1, node2, node3: 
 (Пользователи уже должны существовать в Postgres.) В этом файле нам нужно указать в первом поле имя пользователей  и во втором  пароли наших пользователей либо в открытом текстовом  
-виде (небезопасно), либо шифрованые используя  хеш пароля MD5, либо секрет SCRAM. Формат записи в данном случае:  "login"  "<scram-sha-256 + хеш пароля для пользователя pgbouncer>" 
+виде (небезопасно), либо шифрованые, используя  хеш пароля MD5, либо секрет SCRAM. Формат записи в данном случае:  "login"  "<scram-sha-256 + хеш пароля для пользователя pgbouncer>" 
 https://www.pgbouncer.org/config.html
 
 node1, node2 , node3 
+
 sudo touch /etc/pgbouncer/userlist.txt
 sudo psql -h 192.168.3.130 -p 5432 -U postgres  -d postgres -c "SELECT concat('\"', usename, '\" \"', passwd, '\"') FROM pg_shadow" >> /etc/pgbouncer/userlist.txt
 
@@ -716,8 +720,6 @@ psql -h 127.0.0.1 -p 6432 -U postgres -d postgres
 
 5 Устанавливаем и настраиваем HAProxy, keeplived на haproxynode1, haproxynode2
 
-
-sudo apt update && sudo apt upgrade -y
 sudo apt install haproxy keepalived -y
 
 Настраиваем HAProxy на  haproxynode1, haproxynode2
@@ -764,8 +766,8 @@ listen standbys
 
 
 В данной конфигурации будет производится балансировка трафика в кластере PostgreSQL
-Операции на запись, приходящие на haproxynode1, haproxynode2 будут  направляются на сервер с ролью master через порт 5000
-Операции на чтение, приходящие на haproxynode1, haproxynode2 будут  направляются на сервер с ролью slave через порт 5001
+Операции на запись, приходящие на haproxynode1, haproxynode2, будут  направляются на сервер с ролью master через порт 5000
+Операции на чтение, приходящие на haproxynode1, haproxynode2, будут  направляются на сервер с ролью slave через порт 5001
 HAProxy будет взаимодействовать с PostgreSQL через PgBouncer через порт 6432.
 HAProxy выполнит проверку работоспособности кластера из Patroni на порту 8008. 
 Статистика HaProxy будет доступна на порту 7000.
@@ -893,7 +895,7 @@ ExecReload=/bin/kill -HUP $MAINPID
 WantedBy=multi-user.target
 
 
-# В пареметр  script - "killall -0 haproxy" - Демон keepalived  проверяет запущен ли процесс HAProxy, запуская раз в 2 секунды команду «killall -0 haproxy». Она возвращает код 0 если процесс haproxy есть, 
+# Параметр  script - "killall -0 haproxy" - Демон keepalived  проверяет запущен ли процесс HAProxy, запуская раз в 2 секунды команду «killall -0 haproxy». Она возвращает код 0 если процесс haproxy есть, 
 и 1 если его нет. Если haproxy процесс остутсвует, демон keepalived просигналит аварию по vrrp, и снимет виртуальный ip (VIP).
 VIP сразу же  перейдет на следующий по приоритету сервер, с рабочим haproxy.
 Параметр virtual_ipaddress  - указывает виртуальный IP-адрес (VIP), который будет управляться определённым узлом (VRRP-инстансом). это IP-адрес, который не привязан к конкретному физическому интерфейсу. 
@@ -910,15 +912,13 @@ sudo systemctl enable keepalived
 Проверьте сататус службы
 sudo systemctl status keepalived
 
+Проверьте, чтобы  VIP 192.168.3.140/24  был присвоен  ведущему хосту keepalived. 
+sudo ip address
 
-Проверить состояние HAproxу, ведущий и резервные ноды  можно перейдя по адресу http://192.168.3.132:7000/
+Проверить состояние HAproxу, посмотреть ведущую и резервные ноды можно перейдя по адресу  http://192.168.3.132:7000/
 
-
-
-
-
-
-
+Для проверки системы,  подключаемся  к БД  через VIP:5000 192.168.3.140:5000 и проверяем операции на запись, запросы будут напрвляться на мастер в кластере  Postgresql. 
+Подключаемся  к БД через VIP:5001 192.168.3.140:5001 и проверяем, операции только чтения (read only)  будут напрвляться на реплики (slave) в кластере  Postgresql.
 
 
 
@@ -931,6 +931,39 @@ sudo systemctl status keepalived
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ 
 
 
 
